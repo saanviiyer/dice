@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { HandLandmarker } from "@mediapipe/tasks-vision";
-import { createHandLandmarker } from "./lib/handLandmarker";
+import {
+  createHandLandmarker,
+  type HandTracker,
+} from "./lib/handLandmarker";
 import { readHand, type Landmark, type HandPose } from "./lib/gestures";
 import {
   handVoice,
@@ -227,7 +229,7 @@ const HAND_COLORS = ["#efaf9f", "#d5d0cb"];
 export default function SimpleMode() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const landmarkerRef = useRef<HandLandmarker | null>(null);
+  const landmarkerRef = useRef<HandTracker | null>(null);
   const synthRef = useRef<Synth>(new Synth());
   const arpRef = useRef<Arpeggiator | null>(null);
   const drumsRef = useRef<DrumMachine | null>(null);
@@ -995,7 +997,14 @@ export default function SimpleMode() {
 
       if (video.currentTime !== lastVideoTimeRef.current) {
         lastVideoTimeRef.current = video.currentTime;
-        const result = landmarker.detectForVideo(video, performance.now());
+        let result;
+        try {
+          result = landmarker.detectForVideo(video, performance.now());
+        } catch (err) {
+          console.warn("[dice] hand tracking frame skipped:", err);
+          rafRef.current = requestAnimationFrame(loop);
+          return;
+        }
 
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         const hands = result.landmarks ?? [];
@@ -1211,6 +1220,8 @@ export default function SimpleMode() {
       for (const sm of smoothersRef.current) sm.setAmount(smoothing);
 
       setPhase("loading-model");
+      landmarkerRef.current?.close();
+      landmarkerRef.current = null;
       landmarkerRef.current = await createHandLandmarker({
         numHands: 2,
         onStatus: setStatus,
@@ -1758,6 +1769,8 @@ export default function SimpleMode() {
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      landmarkerRef.current?.close();
+      landmarkerRef.current = null;
       arpRef.current?.stop();
       drumsRef.current?.stop();
       looperRef.current?.dispose();

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { HandLandmarker } from "@mediapipe/tasks-vision";
-import { createHandLandmarker } from "./lib/handLandmarker";
+import {
+  createHandLandmarker,
+  type HandTracker,
+} from "./lib/handLandmarker";
 import { readHand, type Landmark, type HandPose } from "./lib/gestures";
 import { handVoice } from "./lib/mapping";
 import { mapHandsToSelection, selectionKey, type Selection } from "./lib/mapping";
@@ -124,7 +126,7 @@ function downloadBytes(bytes: ArrayBuffer, name: string): void {
 export default function ProducerMode() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const landmarkerRef = useRef<HandLandmarker | null>(null);
+  const landmarkerRef = useRef<HandTracker | null>(null);
   const synthRef = useRef<Synth>(new Synth());
   const arpRef = useRef<Arpeggiator | null>(null);
   const drumsRef = useRef<DrumMachine | null>(null);
@@ -487,7 +489,14 @@ export default function ProducerMode() {
       let modHand: HandPose | null = null;
       if (video.currentTime !== lastVideoTimeRef.current) {
         lastVideoTimeRef.current = video.currentTime;
-        const result = landmarker.detectForVideo(video, performance.now());
+        let result;
+        try {
+          result = landmarker.detectForVideo(video, performance.now());
+        } catch (err) {
+          console.warn("[dice] hand tracking frame skipped:", err);
+          rafRef.current = requestAnimationFrame(loop);
+          return;
+        }
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         const hands = result.landmarks ?? [];
         setHandCount(hands.length);
@@ -1151,6 +1160,8 @@ export default function ProducerMode() {
   useEffect(() => {
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      landmarkerRef.current?.close();
+      landmarkerRef.current = null;
       arpRef.current?.stop();
       drumsRef.current?.stop();
       mixerRef.current?.dispose();
