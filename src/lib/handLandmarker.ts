@@ -35,6 +35,19 @@ async function headOk(url: string): Promise<boolean> {
   }
 }
 
+function hasWebGL2(): boolean {
+  try {
+    if (typeof document === "undefined") return false;
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl2");
+    if (!gl) return false;
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export interface LandmarkerInit {
   numHands?: number;
   onStatus?: (msg: string) => void;
@@ -42,7 +55,8 @@ export interface LandmarkerInit {
 
 /**
  * Create a HandLandmarker. Prefers vendored local assets, falls back to CDN.
- * Throws if neither source can be loaded.
+ * Prefers the GPU delegate when WebGL2 is available and falls back to CPU
+ * (WASM XNNPACK) if WebGL2 or MediaPipe's kGpuService fails to initialize.
  */
 export async function createHandLandmarker(
   opts: LandmarkerInit = {}
@@ -56,25 +70,51 @@ export async function createHandLandmarker(
   const modelPath = localModelOk ? LOCAL_MODEL : CDN_MODEL;
 
   onStatus?.(
-    `Loading vision runtime (${wasmPath === LOCAL_WASM ? "local" : "CDN"})…`
+    `Loading vision runtime (${wasmPath === LOCAL_WASM ? "local" : "CDN"})...`
   );
   const fileset = await FilesetResolver.forVisionTasks(wasmPath);
 
-  onStatus?.(
-    `Loading hand model (${modelPath === LOCAL_MODEL ? "local" : "CDN"})…`
-  );
-  const landmarker = await HandLandmarker.createFromOptions(fileset, {
-    baseOptions: {
-      modelAssetPath: modelPath,
-      delegate: "GPU",
-    },
-    runningMode: "VIDEO",
-    numHands,
-    minHandDetectionConfidence: 0.5,
-    minHandPresenceConfidence: 0.5,
-    minTrackingConfidence: 0.5,
-  });
+  const createWithDelegate = (delegate: "GPU" | "CPU") =>
+    HandLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath: modelPath,
+        delegate,
+      },
+      runningMode: "VIDEO",
+      numHands,
+      minHandDetectionConfidence: 0.5,
+      minHandPresenceConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
 
-  onStatus?.("Hand tracker ready.");
+  onStatus?.(
+    `Loading hand model (${modelPath === LOCAL_MODEL ? "local" : "CDN"})...`
+  );
+
+  let landmarker: HandLandmarker;
+  let activeDelegate: "GPU" | "CPU" = "CPU";
+
+  if (hasWebGL2()) {
+    try {
+      landmarker = await createWithDelegate("GPU");
+      activeDelegate = "GPU";
+    } catch (err) {
+      console.warn(
+        "[dice] MediaPipe GPU delegate failed; falling back to CPU:",
+        err
+      );
+      onStatus?.("WebGL GPU unavailable, falling back to CPU hand tracker...");
+      landmarker = await createWithDelegate("CPU");
+    }
+  } else {
+    onStatus?.("WebGL2 unavailable, loading CPU hand tracker...");
+    landmarker = await createWithDelegate("CPU");
+  }
+
+  onStatus?.(
+    activeDelegate === "GPU"
+      ? "Hand tracker ready."
+      : "Hand tracker ready (CPU mode)."
+  );
   return landmarker;
 }
